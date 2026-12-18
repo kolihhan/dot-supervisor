@@ -1,0 +1,48 @@
+name: Supervisor connectivity test
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: supervisor-connectivity-test
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send one acknowledgement request
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
+          SLACK_DOT_USER: ${{ secrets.SLACK_DOT_USER }}
+          SLACK_THREAD: ${{ secrets.SLACK_THREAD }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.request
+          keys = ("SLACK_BOT_TOKEN", "SLACK_CHANNEL", "SLACK_DOT_USER", "SLACK_THREAD")
+          if not all(os.environ.get(k) for k in keys):
+              sys.exit("Missing required repository secrets.")
+          token, channel, user, thread = (os.environ[k] for k in keys)
+          if not token.startswith("xoxb-") or not re.fullmatch(r"[CG][A-Z0-9]+", channel) or not re.fullmatch(r"[UW][A-Z0-9]+", user) or not re.fullmatch(r"\d+\.\d+", thread):
+              sys.exit("Invalid secret format.")
+          payload = {"channel": channel, "thread_ts": thread,
+                     "text": f"<@{user}> Supervisor connectivity test only. Reply SUPERVISOR_ACK. Do not start any job search.",
+                     "unfurl_links": False, "unfurl_media": False}
+          req = urllib.request.Request("https://slack.com/api/chat.postMessage",
+                                       data=json.dumps(payload).encode(),
+                                       headers={"Authorization": "Bearer " + token,
+                                                "Content-Type": "application/json; charset=utf-8"},
+                                       method="POST")
+          try:
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  body = json.load(response)
+          except Exception:
+              sys.exit("Slack request failed (details suppressed).")
+          if not body.get("ok"):
+              error = body.get("error", "unknown_error")
+              if error not in {"invalid_auth", "not_authed", "channel_not_found", "not_in_channel", "missing_scope", "thread_not_found", "account_inactive", "token_revoked", "restricted_action", "ratelimited"}:
+                  error = "unknown_error"
+              sys.exit("Slack API rejected request: " + error)
+          print("Slack accepted one test message. Verify dot acknowledgement separately.")
+          PY
